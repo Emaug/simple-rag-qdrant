@@ -4,6 +4,7 @@ Knows nothing about Qdrant or embeddings, only calls index /search and an LLM.
 """
 
 import os
+from typing import Literal
 
 import requests
 from fastapi import FastAPI, HTTPException
@@ -26,6 +27,8 @@ app = FastAPI(title="rag")
 class AskIn(BaseModel):
     question: str
     limit: int = 5                 # how many chunks to give the LLM
+    mode: Literal["hybrid", "dense", "keyword"] = "hybrid"
+    filter: dict = {}              # passed on to index /search, e.g. {"har_formel": true}
 
 
 def source(hit):
@@ -42,13 +45,17 @@ def info():
 
 @app.post("/ask")
 def ask(body: AskIn):
-    """{"question"} -> {"answer", "sources"}."""
+    """{"question", "limit", "mode", "filter"} -> {"answer", "sources"}."""
     if not OPENAI_API_KEY:
         raise HTTPException(500, "OPENAI_API_KEY is missing in .env")
 
-    r = requests.post(f"{INDEX_URL}/search", json={"query": body.question, "limit": body.limit}, timeout=60)
-    r.raise_for_status()
+    r = requests.post(f"{INDEX_URL}/search", timeout=60, json={
+        "query": body.question, "limit": body.limit, "mode": body.mode, "filter": body.filter})
+    if not r.ok:
+        raise HTTPException(r.status_code, r.text)   # e.g. a bad filter: show index's message
     hits = r.json()["hits"]
+    if not hits:
+        return {"answer": "No document excerpts match the filter.", "sources": []}
 
     context = "\n\n---\n\n".join(f"[{source(h)}]\n{h['text']}" for h in hits)
     r = requests.post(
